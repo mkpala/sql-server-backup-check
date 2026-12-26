@@ -4,6 +4,22 @@
 -- shortcut: reads this instance's msdb only; on Availability Groups run it on the replica that takes the backups.
 SET NOCOUNT ON;
 
+/* A closed database (AUTO_CLOSE, the Express default) returns NULL for LastGoodCheckDbTime, so open each one first. */
+DECLARE @check TABLE (DatabaseName sysname, LastGood datetime);
+DECLARE @db sysname, @sql nvarchar(max);
+DECLARE c CURSOR LOCAL FAST_FORWARD FOR
+    SELECT name FROM sys.databases WHERE state_desc = 'ONLINE' AND source_database_id IS NULL;
+OPEN c;
+FETCH NEXT FROM c INTO @db;
+WHILE @@FETCH_STATUS = 0
+BEGIN
+    SET @sql = N'USE ' + QUOTENAME(@db) + N'; SELECT DB_NAME(), CAST(DATABASEPROPERTYEX(DB_NAME(), ''LastGoodCheckDbTime'') AS datetime);';
+    BEGIN TRY INSERT @check EXEC (@sql); END TRY
+    BEGIN CATCH END CATCH;  /* no access: CHECKDB age stays NULL */
+    FETCH NEXT FROM c INTO @db;
+END
+CLOSE c; DEALLOCATE c;
+
 SELECT d.name AS DatabaseName,
        d.recovery_model_desc AS RecoveryModel,
        d.state_desc AS State,
@@ -17,7 +33,7 @@ SELECT d.name AS DatabaseName,
                            AND b.FullDevice LIKE '[A-Za-z]:%'
                            AND LEFT(f.physical_name, 2) = LEFT(b.FullDevice, 2))
             THEN 1 ELSE 0 END AS BackupOnDataDrive,
-       DATEDIFF(DAY, NULLIF(CAST(DATABASEPROPERTYEX(d.name, 'LastGoodCheckDbTime') AS datetime), '19000101'),
+       DATEDIFF(DAY, NULLIF((SELECT k.LastGood FROM @check k WHERE k.DatabaseName = d.name), '19000101'),
                 GETDATE()) AS CheckDbAgeDays,
        DATEDIFF(DAY, r.LastRestore, GETDATE()) AS RestoreTestAgeDays,
        d.page_verify_option_desc AS PageVerify
